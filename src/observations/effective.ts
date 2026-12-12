@@ -1,7 +1,8 @@
 import type { ObservationCorrection, Reading } from "../wire/records.js";
 import type { PageRef } from "../wire/volume.js";
-import { authorisedDevice, choosePlan, registerDevices, type Window } from "./authority.js";
-import { ARCHIVE_LIMITS, pagesOf, type Archive } from "./intake.js";
+import { authorisedDevice, choosePlan, registerLogicalDevices, type Window } from "./authority.js";
+import { linkedStation, stationAliasedAt } from "./migrations.js";
+import { ARCHIVE_LIMITS, pagesOf, type Archive, type RecordPage } from "./intake.js";
 
 export type CellStatus =
   | "measured" | "explicit-missing" | "no-sample" | "reading-conflict"
@@ -24,6 +25,7 @@ export type Series =
       interval: number;
       band: number;
       planSources: PageRef[];
+      migrationSources: PageRef[];
       cells: ObservationCell[];
     };
 
@@ -38,15 +40,43 @@ interface Amendment {
   ref: PageRef;
 }
 
+function candidateStations(archive: Archive, window: Window): number[] {
+  // Include every number linked to the queried one by a declaration touching
+  // the window; per-tick gating in stationAliasedAt enforces the real scope.
+  const stations = new Set<number>([window.station]);
+  for (const page of archive.pages) {
+    if (page.record.kind !== "migration") {
+      continue;
+    }
+    const declaration = page.record;
+    if (declaration.start >= window.end || declaration.end <= window.start) {
+      continue;
+    }
+    if (declaration.station === window.station) {
+      stations.add(declaration.target);
+    } else if (declaration.target === window.station) {
+      stations.add(declaration.station);
+    }
+  }
+  return Array.from(stations);
+}
+
 function gatherSamples(archive: Archive, window: Window, interval: number): Map<number, Sample[]> {
   const result = new Map<number, Sample[]>();
-  for (const { record, ref } of pagesOf(archive, window.station, "samples")) {
+  const pages: RecordPage<"samples">[] = [];
+  for (const station of candidateStations(archive, window)) {
+    pages.push(...pagesOf(archive, station, "samples"));
+  }
+  for (const { record, ref } of pages) {
     if (record.interval !== interval || (record.start - window.start) % interval !== 0) {
       continue;
     }
     for (const [index, value] of record.readings.entries()) {
       const tick = record.start + index * interval;
       if (tick < window.start || tick >= window.end) {
+        continue;
+      }
+      if (!stationAliasedAt(archive, window.station, record.station, tick)) {
         continue;
       }
       const at = result.get(tick) ?? [];
@@ -59,8 +89,15 @@ function gatherSamples(archive: Archive, window: Window, interval: number): Map<
 
 function gatherAmendments(archive: Archive, window: Window): Map<number, Amendment[]> {
   const result = new Map<number, Amendment[]>();
-  for (const { record, ref } of pagesOf(archive, window.station, "correction")) {
+  const pages: RecordPage<"correction">[] = [];
+  for (const station of candidateStations(archive, window)) {
+    pages.push(...pagesOf(archive, station, "correction"));
+  }
+  for (const { record, ref } of pages) {
     if (record.tick < window.start || record.tick >= window.end) {
+      continue;
+    }
+    if (!stationAliasedAt(archive, window.station, record.station, record.tick)) {
       continue;
     }
     const at = result.get(record.tick) ?? [];
@@ -104,10 +141,19 @@ export function readSeries(archive: Archive, window: Window): Series {
   }
   const samples = gatherSamples(archive, window, plan.interval);
   const corrections = gatherAmendments(archive, window);
-  const devices = registerDevices(archive, window.station);
+  const devices = registerLogicalDevices(archive, window.station);
+  const migrationSources = archive.pages
+    .filter((page): page is typeof page & { record: Extract<typeof page.record, { kind: "migration" }> } =>
+      page.record.kind === "migration")
+    .filter(page => {
+      const record = page.record;
+      const touches = record.station === window.station || record.target === window.station;
+      return touches && record.start < window.end && record.end > window.start;
+    })
+    .map(page => page.ref);
   const cells: ObservationCell[] = [];
   for (let tick = window.start; tick < window.end; tick += plan.interval) {
-    const owner = authorisedDevice(devices, tick);
+    const owner = authorisedDevice(archive, devices, window.station, tick);
     const cell: ObservationCell = {
       tick,
       status: "no-sample",
@@ -148,6 +194,7 @@ export function readSeries(archive: Archive, window: Window): Series {
     interval: plan.interval,
     band: plan.band,
     planSources: evidence,
+    migrationSources,
     cells,
   };
 }

@@ -61,6 +61,9 @@ function evidenceFor(series: Extract<Series, { status: "available" }>): PageRef[
   for (const ref of series.planSources) {
     refs.set(pageKey(ref), ref);
   }
+  for (const ref of series.migrationSources) {
+    refs.set(pageKey(ref), ref);
+  }
   for (const cell of series.cells) {
     for (const ref of [...cell.sources, ...cell.amendments]) {
       refs.set(pageKey(ref), ref);

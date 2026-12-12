@@ -1,4 +1,5 @@
 import { decodeVolume, type Page, type Volume } from "../wire/volume.js";
+import { logicalStationKey } from "./migrations.js";
 
 export const ARCHIVE_LIMITS = {
   volumes: 32,
@@ -47,7 +48,6 @@ export function collect(inputs: readonly Buffer[]): Archive {
   const duplicates = new Map<number, number>();
   const originals = new Map<number, Volume>();
   const pages: Page[] = [];
-  let observations = 0;
   for (const [id, copies] of grouped) {
     const first = copies[0].volume;
     if (copies.some(copy => copy.volume.digest !== first.digest)) {
@@ -65,19 +65,41 @@ export function collect(inputs: readonly Buffer[]): Archive {
       duplicates.set(id, copies.length - 1);
     }
     originals.set(id, first);
-    for (const page of first.pages) {
-      if (page.record.kind === "samples") {
-        observations += page.record.readings.length;
-        if (observations > ARCHIVE_LIMITS.possibleReadings) {
-          throw new RangeError("observation archive exceeds sample budget");
-        }
-      }
-      pages.push(page);
-    }
+    pages.push(...first.pages);
   }
   problems.sort((a, b) => a.input - b.input);
   pages.sort(compareOriginals);
-  return { originals, duplicates, problems, pages };
+  const archive: Archive = { originals, duplicates, problems, pages };
+  // A measurement registered under both numbers of an active migration is one
+  // logical sample position, so re-registering it cannot enlarge the budget.
+  // Distinct physical pages under the same logical position still each count.
+  const positionPages = new Map<string, Set<string>>();
+  let positions = 0;
+  for (const page of pages) {
+    if (page.record.kind !== "samples") {
+      continue;
+    }
+    const { station, start, interval, readings } = page.record;
+    const pageId = page.ref.volume + ":" + page.ref.sequence;
+    for (const [index] of readings.entries()) {
+      const tick = start + index * interval;
+      const key = logicalStationKey(archive, station, tick) + ":" + tick;
+      const seen = positionPages.get(key);
+      if (seen) {
+        if (!seen.has(pageId)) {
+          seen.add(pageId);
+          positions++;
+        }
+      } else {
+        positionPages.set(key, new Set<string>([pageId]));
+        positions++;
+      }
+      if (positions > ARCHIVE_LIMITS.possibleReadings) {
+        throw new RangeError("observation archive exceeds sample budget");
+      }
+    }
+  }
+  return archive;
 }
 
 export function compareOriginals(a: Page, b: Page): number {

@@ -4,7 +4,8 @@ import { assertWindow, describeHandoffs, type Window } from "./observations/auth
 import { checkCoverage, compareCoverage } from "./observations/coverage.js";
 import { readSeries } from "./observations/effective.js";
 import { ARCHIVE_LIMITS, collect, type Archive } from "./observations/intake.js";
-import { reportInventory, traceReceipt } from "./release/provenance.js";
+import { linkedStation } from "./observations/migrations.js";
+import { reportInventory, reportMigrations, traceReceipt } from "./release/provenance.js";
 import { releaseWindow, verifyReceipt } from "./release/receipt.js";
 import { convertVolume } from "./release/export.js";
 import { VOLUME_LIMITS } from "./wire/volume.js";
@@ -81,6 +82,7 @@ async function loadReceipt(file: string | undefined): Promise<unknown> {
 export const USAGE = [
   "inventory VOLUME...",
   "coverage|series|handoffs|release STATION START END VOLUME...",
+  "migrations STATION START END VOLUME...",
   "verify|trace RECEIPT VOLUME...",
   "compare STATION START END OLD_VOLUME... -- NEW_VOLUME...",
   "convert VOLUME_ID VERSION OUTPUT VOLUME...",
@@ -127,7 +129,7 @@ export async function cli(args: string[]): Promise<unknown> {
     ]);
     return compareCoverage(left, right, window);
   }
-  if (mode === "coverage" || mode === "series" || mode === "handoffs" || mode === "release") {
+  if (mode === "coverage" || mode === "series" || mode === "handoffs" || mode === "release" || mode === "migrations") {
     const window = parseWindow(inputs);
     const archive = await loadArchive(inputs.slice(3));
     if (mode === "series") {
@@ -138,6 +140,18 @@ export async function cli(args: string[]): Promise<unknown> {
     }
     if (mode === "handoffs") {
       return describeHandoffs(archive, window);
+    }
+    if (mode === "migrations") {
+      const report = reportMigrations(archive, window.station);
+      return {
+        ...report,
+        windows: report.windows
+          .filter(item => item.start < window.end && item.end > window.start)
+          .map(item => ({
+            ...item,
+            activeAtStart: linkedStation(archive, window.station, window.start) !== null,
+          })),
+      };
     }
     return releaseWindow(archive, window);
   }

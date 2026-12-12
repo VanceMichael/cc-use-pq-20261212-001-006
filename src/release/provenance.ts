@@ -1,5 +1,6 @@
 import type { PageRef } from "../wire/volume.js";
 import { type Archive, stationNumbers } from "../observations/intake.js";
+import { describeMigrations } from "../observations/migrations.js";
 import { type Receipt, parseReceipt, verifyReceipt } from "./receipt.js";
 
 export type Origin =
@@ -8,7 +9,7 @@ export type Origin =
       status: "found";
       ref: PageRef;
       station: number;
-      type: "plan" | "grant" | "samples" | "correction";
+      type: "plan" | "grant" | "samples" | "correction" | "migration";
       byteStart: number;
       byteEnd: number;
     };
@@ -66,4 +67,8 @@ export function reportInventory(archive: Archive) {
     volumes,
     unreadable: archive.problems,
   };
+}
+
+export function reportMigrations(archive: Archive, station: number) {
+  return describeMigrations(archive, station);
 }

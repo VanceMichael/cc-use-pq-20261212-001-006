@@ -62,6 +62,18 @@ function relevantVolumes(archive: Archive, window: Window): number[] {
       add(ref.volume);
     }
   }
+  // Migration declarations carry the aliasing decision, so they must travel
+  // with the window they govern.
+  for (const page of archive.pages) {
+    if (page.record.kind !== "migration") {
+      continue;
+    }
+    const record = page.record;
+    if ((record.station === window.station || record.target === window.station)
+        && record.start < window.end && record.end > window.start) {
+      add(page.ref.volume);
+    }
+  }
   return Array.from(relevant).sort((a, b) => a - b);
 }
 

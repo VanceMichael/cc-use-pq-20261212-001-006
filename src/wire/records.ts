@@ -53,7 +53,16 @@ export type ObservationCorrection = {
   after: Reading;
 };
 
-export type RainRecord = StationPlan | DeviceGrant | SampleRun | ObservationCorrection;
+export type StationMigration = {
+  kind: "migration";
+  station: number;
+  target: number;
+  declaration: number;
+  start: number;
+  end: number;
+};
+
+export type RainRecord = StationPlan | DeviceGrant | SampleRun | ObservationCorrection | StationMigration;
 
 const MAX_U16 = 0xffff;
 const KIND_BY_TYPE = {
@@ -61,6 +70,7 @@ const KIND_BY_TYPE = {
   grant: 2,
   samples: 3,
   correction: 4,
+  migration: 5,
 } as const;
 
 export function recordType(record: RainRecord): number {
@@ -209,6 +219,25 @@ export function decodeRecord(type: number, bytes: Buffer, version: Version): Rai
       after: readingValue(io.u16(bytes, 14)),
     };
   }
+  if (type === KIND_BY_TYPE.migration) {
+    expectLength(bytes, 14);
+    const start = io.u32(bytes, 6);
+    const end = io.u32(bytes, 10);
+    validRange(start, end);
+    const station = stationId(io.u16(bytes, 0));
+    const target = stationId(io.u16(bytes, 2));
+    if (station === target) {
+      throw new RangeError("migration must link two different station numbers");
+    }
+    return {
+      kind: "migration",
+      station,
+      target,
+      declaration: revision(io.u16(bytes, 4)),
+      start,
+      end,
+    };
+  }
   throw new RangeError("unknown record type");
 }
 
@@ -224,6 +253,21 @@ export function encodeRecord(record: RainRecord, version: Version): Buffer {
     io.write32(bytes, 8, record.end);
     bytes.writeUInt8(validInterval(record.interval), 12);
     io.write16(bytes, 13, integerField(record.band, 1, CODEC_LIMITS.reading, "band"));
+    decodeRecord(recordType(record), bytes, version);
+    return bytes;
+  }
+  if (record.kind === "migration") {
+    const bytes = Buffer.alloc(14);
+    validRange(record.start, record.end);
+    const target = stationId(record.target);
+    if (station === target) {
+      throw new RangeError("migration must link two different station numbers");
+    }
+    io.write16(bytes, 0, station);
+    io.write16(bytes, 2, target);
+    io.write16(bytes, 4, revision(record.declaration));
+    io.write32(bytes, 6, record.start);
+    io.write32(bytes, 10, record.end);
     decodeRecord(recordType(record), bytes, version);
     return bytes;
   }
